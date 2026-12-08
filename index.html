@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>충남삼성고 길찾기</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;700;900&display=swap">
+<style>
+/* VOICE work tool, calm and exact
+   IDEA a campus wayfinding kiosk: map in front, route card at the side
+   PICTURE the live 3D school with the shortest route drawn on it
+   COLOUR ground light grey / night slate, ink near-black, route magenta, start green
+   TYPE Noto Sans KR 900 + 400
+   LAYOUT laptop: 3D fills the screen, route card floats top-left; phone: card docks at the bottom */
+:root{color-scheme:light dark;--bg:light-dark(#e9ecef,#11161c);--panel:light-dark(#ffffff,#1b222b);--ink:light-dark(#14181d,#e8edf2);--soft:light-dark(#5b6570,#9aa6b2);--line:light-dark(#d4d9de,#2c3641);--route:#e0157a;--start:#14a05a;--end:#e0157a}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.5 "Noto Sans KR",system-ui,sans-serif;overflow:hidden}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+#view{position:fixed;inset:0}
+#view canvas{display:block;width:100%;height:100%;touch-action:none}
+.card{position:fixed;left:16px;top:16px;width:340px;max-height:calc(100% - 32px);overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;box-shadow:0 6px 20px rgb(0 0 0/.12);z-index:3}
+h1{font-size:22px;line-height:1.15;margin:0 0 4px;font-weight:900;letter-spacing:-.02em}
+.sub{color:var(--soft);font-size:13px;margin:0 0 12px}
+.row{display:grid;grid-template-columns:26px minmax(0,1fr);gap:8px;align-items:center;margin-bottom:8px}
+.dot{width:14px;height:14px;border-radius:50%;justify-self:center}
+input{width:100%;font:inherit;font-size:16px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:transparent;color:var(--ink)}
+input:focus-visible,button:focus-visible{outline:2px solid var(--route);outline-offset:1px}
+.btns{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
+button{font:inherit;font-size:14px;min-height:36px;padding:0 12px;border:1px solid var(--line);border-radius:8px;background:transparent;color:var(--ink);cursor:pointer}
+button.on{background:var(--ink);color:var(--panel);border-color:var(--ink)}
+.res{border-top:1px solid var(--line);margin-top:6px;padding-top:10px}
+.big{font-size:28px;font-weight:900;letter-spacing:-.02em;white-space:nowrap}
+.steps{margin:6px 0 0;padding-left:18px;font-size:14px}
+.steps li{margin:2px 0}
+.hint{font-size:13px;color:var(--soft)}
+#load{position:fixed;inset:0;display:grid;place-items:center;z-index:5;background:var(--bg);font-weight:700}
+@media(max-width:600px){.card{left:8px;right:8px;top:auto;bottom:8px;width:auto;max-height:46%}h1{font-size:18px}.big{font-size:22px}}
+</style>
+<div id="view"></div>
+<div id="load">학교 모델 불러오는 중… <span id="pct">0%</span></div>
+<section class="card" aria-label="길찾기">
+  <h1>충남삼성고 길찾기</h1>
+  <p class="sub">지도를 눌러 출발점, 한 번 더 눌러 도착점을 찍어. 방 이름으로 골라도 돼. 층 버튼은 그 층만, '투명'을 켜면 건물이 비쳐서 안쪽 방도 바로 찍혀.</p>
+  <div class="row"><span class="dot" style="background:var(--start)"></span><input id="from" list="rooms" placeholder="출발 (지도 클릭 또는 방 이름)"></div>
+  <div class="row"><span class="dot" style="background:var(--end)"></span><input id="to" list="rooms" placeholder="도착 (지도 클릭 또는 방 이름)"></div>
+  <datalist id="rooms"></datalist>
+  <div class="btns" id="floors" role="group" aria-label="층 보기"></div>
+  <div class="btns"><button id="swap">출발↔도착</button><button id="reset">지우기</button><button id="ghost">투명: 끔</button><button id="elev">엘리베이터: OFF</button></div>
+  <div class="res" id="res"><p class="hint">출발점을 찍어줘.</p></div>
+</section>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+{
+const $=id=>document.getElementById(id);
+const view=$('view');
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+view.appendChild(renderer.domElement);
+const scene=new THREE.Scene();
+const camera=new THREE.PerspectiveCamera(45,1,0.5,2000);
+const controls=new OrbitControls(camera,renderer.domElement);
+controls.enableDamping=true;controls.maxPolarAngle=Math.PI*0.49;
+scene.add(new THREE.HemisphereLight(0xffffff,0x8a8f96,1.6));
+const sun=new THREE.DirectionalLight(0xffffff,1.6);sun.position.set(-80,160,60);scene.add(sun);
+const B=(x,y,z)=>new THREE.Vector3(x,z,-y); // blender -> three
+camera.position.copy(B(-60,-170,140));controls.target.copy(B(5,-35,0));
+function bg(){scene.background=new THREE.Color(getComputedStyle(document.body).backgroundColor)}
+bg();matchMedia('(prefers-color-scheme: dark)').addEventListener('change',bg);
+new MutationObserver(bg).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
+function size(){const w=view.clientWidth,h=view.clientHeight;renderer.setSize(w,h,false);camera.aspect=w/h;camera.updateProjectionMatrix()}
+const ro=new ResizeObserver(size);ro.observe(view);size();
+
+/* ---------- data ---------- */
+let N=[],adj=[],nameIdx=new Map();
+const meshes=[];
+async function getBuf(url,onp){const r=await fetch(url);const total=+r.headers.get('Content-Length')||0;const rd=r.body.getReader();const parts=[];let got=0;for(;;){const {done,value}=await rd.read();if(done)break;parts.push(value);got+=value.length;onp(got,total)}const out=new Uint8Array(got);let o=0;for(const p of parts){out.set(p,o);o+=p.length}return out.buffer}
+function buildGraph(D){
+  const id2i=new Map();
+  D.nodes.forEach(([id,x,y,z,f,type,name])=>{id2i.set(id,N.length);N.push({id,x,y,z,f,type,name,indoor:true})});
+  const off=N.length;
+  D.out_nodes.forEach(([x,y,z])=>N.push({x,y,z,f:0,indoor:false}));
+  adj=N.map(()=>[]);
+  const add=(a,b,w,k)=>{adj[a].push([b,w,k]);adj[b].push([a,w,k])};
+  D.edges.forEach(([a,b,w,k])=>add(id2i.get(a),id2i.get(b),w,k));
+  D.out_edges.forEach(([a,b,w])=>add(off+a,off+b,w,'out'));
+  D.links.forEach(([id,o,w])=>add(id2i.get(id),off+o,Math.max(w,1),'door'));
+  const dl=$('rooms');const seen=new Set();
+  N.forEach((n,i)=>{if(!n.indoor||!n.name)return;const label=n.name+' ('+n.f+'층)';if(!nameIdx.has(label))nameIdx.set(label,i);if(!seen.has(label)){seen.add(label);const o=document.createElement('option');o.value=label;dl.appendChild(o)}});
+}
+let elevPref=false;
+function astar(s,t){
+  const g=new Float64Array(N.length).fill(Infinity),prev=new Int32Array(N.length).fill(-1),pk=new Array(N.length);
+  const h=i=>Math.hypot(N[i].x-N[t].x,N[i].y-N[t].y);
+  const heap=[[h(s),s]];g[s]=0;
+  const push=(e)=>{heap.push(e);let i=heap.length-1;while(i>0){const p=(i-1)>>1;if(heap[p][0]<=heap[i][0])break;[heap[p],heap[i]]=[heap[i],heap[p]];i=p}};
+  const pop=()=>{const top=heap[0],last=heap.pop();if(heap.length){heap[0]=last;let i=0;for(;;){const l=2*i+1,r=l+1;let m=i;if(l<heap.length&&heap[l][0]<heap[m][0])m=l;if(r<heap.length&&heap[r][0]<heap[m][0])m=r;if(m===i)break;[heap[m],heap[i]]=[heap[i],heap[m]];i=m}}return top};
+  while(heap.length){const [,u]=pop();if(u===t)break;
+    for(const [v,w0,k] of adj[u]){if(!elevPref&&k==='elevator')continue;let w=w0+(k==='elevator'?0.01:0);const nd=g[u]+w;if(nd<g[v]){g[v]=nd;prev[v]=u;pk[v]=k;push([nd+h(v),v])}}}
+  if(!isFinite(g[t]))return null;
+  const path=[];for(let v=t;v!==-1;v=prev[v])path.push(v);path.reverse();
+  return {path,kinds:path.map(v=>pk[v])};
+}
+
+/* ---------- scene helpers ---------- */
+const routeMat=new THREE.MeshBasicMaterial({color:0xe0157a,depthTest:false,transparent:true,opacity:.92});
+const mk=(c)=>{const m=new THREE.Mesh(new THREE.SphereGeometry(1.1,20,14),new THREE.MeshBasicMaterial({color:c,depthTest:false}));m.renderOrder=11;m.visible=false;scene.add(m);return m};
+const mStart=mk(0x14a05a),mEnd=mk(0xe0157a);
+let routeObj=null;
+function drawRoute(path){
+  if(routeObj){scene.remove(routeObj);routeObj.geometry.dispose();routeObj=null}
+  if(!path)return;
+  const pts=[];path.forEach(i=>{const p=B(N[i].x,N[i].y,N[i].z+0.5);if(!pts.length||pts[pts.length-1].distanceTo(p)>0.05)pts.push(p)});
+  if(pts.length<2)return;
+  const cp=new THREE.CurvePath();for(let i=1;i<pts.length;i++)cp.add(new THREE.LineCurve3(pts[i-1],pts[i]));
+  routeObj=new THREE.Mesh(new THREE.TubeGeometry(cp,Math.max(16,pts.length*2),0.35,6,false),routeMat);routeObj.renderOrder=10;scene.add(routeObj);
+}
+let floorSel=0,ghostOn=false;
+const ghostOf=new Map();
+function ghost(mat){if(Array.isArray(mat))return mat.map(ghost);if(!ghostOf.has(mat)){const g=mat.clone();g.transparent=true;g.opacity=.18;g.depthWrite=false;ghostOf.set(mat,g)}return ghostOf.get(mat)}
+function applyFloor(){meshes.forEach(m=>{const f=m.userData.floor;m.visible=(!floorSel||f===floorSel||(!f&&floorSel===1))&&!(floorSel&&/Roof|지붕/.test(m.name+' '+(m.parent?.name||'')));if(f){if(!m.userData.mat)m.userData.mat=m.material;m.material=ghostOn?ghost(m.userData.mat):m.userData.mat}});
+  $('ghost').textContent='투명: '+(ghostOn?'켬':'끔');$('ghost').classList.toggle('on',ghostOn);
+  document.querySelectorAll('#floors button').forEach(b=>b.classList.toggle('on',+b.dataset.f===floorSel))}
+const fb=$('floors');[0,1,2,3,4,5].forEach(f=>{const b=document.createElement('button');b.dataset.f=f;b.textContent=f?f+'층만':'전체';b.onclick=()=>{floorSel=f;applyFloor()};fb.appendChild(b)});
+
+/* ---------- selection ---------- */
+let S=-1,T=-1;
+function nearest(x,y,z){let best=-1,bd=Infinity;for(let i=0;i<N.length;i++){const n=N[i];if(floorSel&&(n.indoor?n.f!==floorSel:floorSel!==1))continue;const dz=n.z-z;if(Math.abs(dz)>3)continue;const d=Math.hypot(n.x-x,n.y-y)+Math.abs(dz)*3;if(d<bd){bd=d;best=i}}return best}
+function label(i){const n=N[i];if(n.indoor)return (n.name||({corridor:'복도',stair:'계단',elevator:'엘리베이터',exit:'출입구'}[n.type]||'실내'))+' · '+n.f+'층';return '바깥 ('+n.x.toFixed(0)+', '+n.y.toFixed(0)+')'}
+function setPt(which,i){if(which==='S'){S=i;$('from').value=i<0?'':label(i)}else{T=i;$('to').value=i<0?'':label(i)}update()}
+function update(){
+  mStart.visible=S>=0;mEnd.visible=T>=0;
+  if(S>=0)mStart.position.copy(B(N[S].x,N[S].y,N[S].z+1.2));if(T>=0)mEnd.position.copy(B(N[T].x,N[T].y,N[T].z+1.2));
+  const res=$('res');res.replaceChildren();
+  if(S<0||T<0){drawRoute(null);const p=document.createElement('p');p.className='hint';p.textContent=S<0?'출발점을 찍어줘.':'이제 도착점을 찍어줘.';res.appendChild(p);return}
+  const r=astar(S,T);drawRoute(r&&r.path);
+  if(!r){const p=document.createElement('p');p.textContent='이어지는 길이 없어.';res.appendChild(p);return}
+  let len=0,stairs=0,elev=0;const steps=[];let lastF=N[S].indoor?N[S].f:0,wasOut=!N[S].indoor;
+  for(let k=1;k<r.path.length;k++){const a=N[r.path[k-1]],b=N[r.path[k]],kind=r.kinds[k];len+=Math.hypot(a.x-b.x,a.y-b.y);
+    if(kind==='stair'||kind==='elevator'){if(kind==='stair')stairs++;else elev++;
+      if(k===r.path.length-1||!['stair','elevator'].includes(r.kinds[k+1]))steps.push((kind==='stair'?'계단':'엘리베이터')+'으로 '+b.f+'층');}
+    if(kind==='door'){steps.push(b.indoor?(b.name||'출입구')+'로 들어가기':(a.name||'출입구')+'로 나가기')}
+  }
+  const big=document.createElement('div');big.className='big';big.textContent='약 '+Math.round(len)+'m';
+  const min=document.createElement('div');min.className='hint';min.textContent='걸어서 약 '+Math.max(1,Math.round((len/1.2+stairs*12+elev*30)/60))+'분 · 계단 '+stairs+'층 · 엘리베이터 '+elev+'층';
+  res.append(big,min);
+  if(steps.length){const ol=document.createElement('ol');ol.className='steps';steps.forEach(s=>{const li=document.createElement('li');li.textContent=s;ol.appendChild(li)});res.appendChild(ol)}
+}
+const ray=new THREE.Raycaster(),mouse=new THREE.Vector2();let down=null;
+renderer.domElement.addEventListener('pointerdown',e=>{down=[e.clientX,e.clientY]});
+renderer.domElement.addEventListener('pointerup',e=>{
+  if(!down||Math.hypot(e.clientX-down[0],e.clientY-down[1])>6||!N.length)return;
+  const r=renderer.domElement.getBoundingClientRect();mouse.set((e.clientX-r.left)/r.width*2-1,-((e.clientY-r.top)/r.height)*2+1);
+  ray.setFromCamera(mouse,camera);
+  if(ghostOn){const o=ray.ray.origin,dv=ray.ray.direction;let best=-1,bs=Infinity;const v=new THREE.Vector3();for(let k=0;k<N.length;k++){const n=N[k];if(floorSel&&(n.indoor?n.f!==floorSel:floorSel!==1))continue;v.set(n.x,n.z+0.5,-n.y).sub(o);const t=v.dot(dv);if(t<0)continue;const perp=Math.sqrt(Math.max(0,v.lengthSq()-t*t));const tol=Math.max(1.2,t*0.012);if(perp>tol)continue;const sc=perp/tol+t*0.002+(n.indoor?0:0.3);if(sc<bs){bs=sc;best=k}}
+    if(best>=0){if(S<0||(S>=0&&T>=0)){setPt('T',-1);setPt('S',best)}else setPt('T',best);return}}
+  const hit=ray.intersectObjects(meshes.filter(m=>m.visible),false)[0];if(!hit)return;
+  const p=hit.point;const i=nearest(p.x,-p.z,p.y);if(i<0)return;
+  if(S<0||(S>=0&&T>=0)){setPt('T',-1);setPt('S',i)}else setPt('T',i);
+});
+function pick(which){const v=$(which==='S'?'from':'to').value;if(nameIdx.has(v))setPt(which,nameIdx.get(v))}
+$('from').addEventListener('change',()=>pick('S'));$('to').addEventListener('change',()=>pick('T'));
+$('swap').onclick=()=>{const s=S;S=T;T=s;$('from').value=S<0?'':label(S);$('to').value=T<0?'':label(T);update()};
+$('reset').onclick=()=>{S=-1;T=-1;$('from').value='';$('to').value='';update()};
+$('ghost').onclick=()=>{ghostOn=!ghostOn;applyFloor()};
+$('elev').onclick=()=>{elevPref=!elevPref;$('elev').textContent='엘리베이터: '+(elevPref?'ON':'OFF');$('elev').classList.toggle('on',elevPref);update()};
+
+/* ---------- outdoor colours ---------- */
+const PATH=/산책로|보도|광장|경사로|paver|중정|다리|징검돌|주차장/;
+function tintPaths(){const w=meshes.find(m=>/_Outer/.test(m.name))||meshes.find(m=>m.userData.floor);if(!w)return;const mat=Array.isArray(w.material)?w.material[0]:w.material;
+  meshes.forEach(o=>{if(o.userData.floor)return;const nm=o.name+' '+(o.parent?.name||'');if(PATH.test(nm)&&!/경계석|점자/.test(nm))o.material=mat})}
+/* ---------- load ---------- */
+(async()=>{
+  try{
+    const D=await (await fetch('nav.json')).json();buildGraph(D);
+    const buf=await getBuf('school.glb',(g,t)=>{$('pct').textContent=t?Math.round(g/t*100)+'%':(g/1e6).toFixed(1)+'MB'});
+    new GLTFLoader().parse(buf,'',gl=>{
+      gl.scene.traverse(o=>{if(o.isMesh){const m=/^([1-5])F_/.exec(o.name)||/^([1-5])F_/.exec(o.parent?.name||'');o.userData.floor=m?+m[1]:0;meshes.push(o)}});tintPaths();
+      scene.add(gl.scene);applyFloor();$('load').remove();
+    },err=>{$('load').textContent='모델을 못 불러왔어: '+err.message});
+  }catch(err){$('load').textContent='불러오기 실패: '+err.message}
+})();
+applyFloor();update();
+renderer.setAnimationLoop(()=>{controls.update();renderer.render(scene,camera)});
+}
+</script>
+</body>
+</html>
